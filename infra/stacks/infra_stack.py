@@ -149,6 +149,14 @@ class InfraStack(Stack):
             description="Violation detection mode (auto, llm_score, decisions, luna, bedrock; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, bedrock if OPENAI_MODEL is a Bedrock model ID such as us.amazon.nova-lite-v1:0, otherwise decisions).",
         )
 
+        decision_prompts = CfnParameter(
+            self,
+            "DecisionPrompts",
+            type="String",
+            default="judge_decision.txt,judge_decision_baseline.txt",
+            description="Comma-separated decision-policy prompt files used in bedrock mode. With two or more, they are judged in parallel and the post is flagged if any of them warns (reduces misses).",
+        )
+
         min_severity_to_alert = CfnParameter(
             self,
             "MinSeverityToAlert",
@@ -205,6 +213,7 @@ class InfraStack(Stack):
                 "NOTION_WS_LIST_DB_ID": notion_ws_list_db_id.value_as_string,
                 "OPENAI_MODEL": openai_model.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
+                "DECISION_PROMPTS": decision_prompts.value_as_string,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
             },
@@ -330,6 +339,7 @@ class InfraStack(Stack):
                 "NOTION_DB_ID": notion_db_id.value_as_string,
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
+                "DECISION_PROMPTS": decision_prompts.value_as_string,
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",
