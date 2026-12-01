@@ -8,6 +8,7 @@ from typing import Any, Optional
 from slack_sdk import WebClient
 from openai import OpenAI
 
+from common.bedrock_chat import BedrockChatClient, should_use_bedrock
 from common.observability import build_context, log_info, log_error, emit_metric, Timer
 from common.notion_client import NotionClient
 from app_inspect.services.moderation import run_moderation
@@ -35,7 +36,12 @@ def lambda_handler(event: dict, context: Any) -> dict:
 
         cfg = load_config(team_id)
         slack = WebClient(token=cfg.slack_bot_token)
-        openai_client = None if cfg.use_mock_openai else OpenAI(api_key=cfg.openai_api_key)
+        if cfg.use_mock_openai:
+            openai_client = None
+        elif should_use_bedrock(cfg.openai_model):
+            openai_client = BedrockChatClient()
+        else:
+            openai_client = OpenAI(api_key=cfg.openai_api_key)
         notion = NotionClient(cfg.notion_api_key, cfg.notion_db_id, cfg.notion_articles_db_id) if not dry_run else None
 
         scanned = 0

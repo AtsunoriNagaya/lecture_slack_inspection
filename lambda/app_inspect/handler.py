@@ -6,6 +6,7 @@ from openai import OpenAI
 from slack_sdk import WebClient
 from slack_sdk.signature import SignatureVerifier
 
+from common.bedrock_chat import BedrockChatClient, should_use_bedrock
 from common.health import write_health
 from common.notion_client import NotionClient
 from common.observability import Timer, build_context, emit_metric, log_error, log_info
@@ -64,7 +65,10 @@ def _build_moderation_executor(
             except Exception as e:
                 log_error(context, action="fetch_local_rules", error=e)
 
-            openai_client = OpenAI(api_key=cfg.openai_api_key)
+            if should_use_bedrock(cfg.openai_model):
+                openai_client = BedrockChatClient()
+            else:
+                openai_client = OpenAI(api_key=cfg.openai_api_key)
             log_info(context, action="info_text", text=text[:20]) # 違反対象のメッセージ最初の20文字を記録
             
             result = run_moderation(
