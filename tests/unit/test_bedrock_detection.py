@@ -169,6 +169,58 @@ def test_bedrock_mode_article_outside_candidates_falls_back_to_first_candidate()
     assert det.detect("x").article_id == "11-xiii"
 
 
+# --- 判定の前の英訳（translate_model） ---
+
+NOVA_MICRO = "us.amazon.nova-micro-v1:0"
+
+
+def test_translation_is_added_for_non_japanese_post():
+    rt = FakeRuntime([
+        "Can someone lend me their account?",                                    # 英訳
+        '{"decision": "warn", "candidates": ["reg-3"], "reason": "r"}',          # 判定
+        '{"article_id": "reg-3", "reason": "r"}',                                # 条文の選択
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    res = det.detect("Kuna mtu anaweza kuniazima akaunti yake?")
+    assert res.is_violation is True
+    assert rt.requests[0]["modelId"] == NOVA_MICRO
+    judge_prompt = rt.requests[1]["messages"][0]["content"][0]["text"]
+    assert "Kuna mtu anaweza kuniazima akaunti yake?" in judge_prompt  # 原文も残す
+    assert "Can someone lend me their account?" in judge_prompt
+
+
+def test_japanese_post_is_not_translated():
+    rt = FakeRuntime(['{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}'])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    det.detect("こんにちは、よろしくお願いします")
+    assert len(rt.requests) == 1
+    assert rt.requests[0]["modelId"] == NOVA_LITE
+
+
+def test_translation_failure_falls_back_to_original_text():
+    rt = FakeRuntime([
+        RuntimeError("ThrottlingException"),
+        '{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}',
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    res = det.detect("Habari za asubuhi")
+    assert res.is_violation is False
+    assert not res.reason.startswith("LLM判定エラー")
+    assert "英訳" not in rt.requests[1]["messages"][0]["content"][0]["text"]
+
+
+def test_no_translation_without_translate_model(monkeypatch):
+    monkeypatch.delenv("TRANSLATE_MODEL", raising=False)
+    rt = FakeRuntime(['{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}'])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock")
+    det.detect("Habari za asubuhi")
+    assert len(rt.requests) == 1
+
+
 def test_bedrock_mode_api_error_is_reported_as_detection_error():
     rt = FakeRuntime([RuntimeError("ThrottlingException")])
     det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,

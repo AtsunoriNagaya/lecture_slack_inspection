@@ -35,6 +35,9 @@ _DECISION_TEXT_PLACEHOLDER = "(input の投稿)"
 
 _RESPONSE_FORMAT_CACHE: Optional[dict] = None
 
+# ひらがな・カタカナを含めば日本語の投稿とみなし、英訳しない
+_KANA_RE = re.compile(r"[぀-ヿ]")
+
 _DEFAULT_JUDGE_PROMPT = """あなたはSlack投稿のガイドライン違反を判定するアシスタントです。
 
 ## 関連する規約条文
@@ -119,9 +122,12 @@ class ViolationDetector:
         articles_path: Optional[str] = None,
         detection_mode: Optional[str] = None,
         chat_output_prompt: Optional[str] = None,
+        translate_model: Optional[str] = None,
     ):
         self.client = openai_client
         self.judge_model = judge_model
+        # bedrock の方式で、日本語以外の投稿を判定の前に英訳するモデル（未設定なら訳さない）
+        self.translate_model = translate_model or os.environ.get("TRANSLATE_MODEL") or None
         # 経路 B の出力形式の指示（prompts/ のファイル名）。評価で出力形式を比べるときに差し替える
         self.chat_output_prompt = chat_output_prompt or "judge_decision_chat_output.txt"
 
@@ -191,7 +197,7 @@ class ViolationDetector:
         elif self.detection_mode == "bedrock":
             # Bedrock には Decisions API に当たる機能がないので、経路 B（通常の呼び出しで
             # warn/safe と条文の候補を出す方式）を Bedrock のモデルで動かす
-            result = self._judge_by_chat_pipeline(text, articles)
+            result = self._judge_by_chat_pipeline(self._with_translation(text), articles)
             method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
@@ -218,6 +224,27 @@ class ViolationDetector:
             category=category,
             reason=reason,
         )
+
+    def _with_translation(self, text: str) -> str:
+        """日本語（かなを含む）以外の投稿に、英訳を参考として添える。translate_model が未設定なら原文のまま。
+
+        判定には原文も残す（訳の誤りに判定が引きずられないように）。翻訳に失敗しても判定は止めず、原文で判定する。
+        """
+        if not self.translate_model or not text or _KANA_RE.search(text):
+            return text
+        try:
+            prompt = _render_template(_load_prompt("translate_post.txt"), text=text)
+            resp = self.client.chat.completions.create(
+                model=self.translate_model,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            translation = (resp.choices[0].message.content or "").strip()
+        except Exception as e:
+            logger.warning("Translation failed, judging the original text only: %s", e)
+            return text
+        if not translation:
+            return text
+        return f"{text}\n\n[参考: 上の投稿の英訳（機械翻訳）]\n{translation}"
 
     def _normalize_article_id(self, article_id: Optional[str]) -> Optional[str]:
         if not article_id:

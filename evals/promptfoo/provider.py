@@ -3,6 +3,7 @@
 promptfooconfig.yml の providers の config:
   mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）
   model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini）
+  translate_model: bedrock の方式で、日本語以外の投稿を判定の前に英訳するモデル（例: us.amazon.nova-micro-v1:0。省略時は訳さない）
   chat_output_prompt: 経路 B（luna・bedrock）の出力形式の指示のファイル名（省略時は judge_decision_chat_output.txt）
   prompts_from_head: true なら、プロンプトを git の HEAD の版から読む（既定は false＝作業ツリーの版）。
     環境変数 PROMPTS_REF にコミットを指定すると、HEAD の代わりにその版から読む
@@ -24,7 +25,8 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
     mode = cfg.get("mode", "decisions")
     model = cfg.get("model") or None
     result = harness.detect(prompt, mode=mode, model=model, prompts_from_head=bool(cfg.get("prompts_from_head", False)),
-                            chat_output_prompt=cfg.get("chat_output_prompt") or None)
+                            chat_output_prompt=cfg.get("chat_output_prompt") or None,
+                            translate_model=cfg.get("translate_model") or None)
     tokens_in = sum(c.get("in", 0) for c in result["calls"])
     tokens_out = sum(c.get("out", 0) for c in result["calls"])
     cached = sum(c.get("cached", 0) or 0 for c in result["calls"])
