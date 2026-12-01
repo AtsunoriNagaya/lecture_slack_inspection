@@ -43,6 +43,25 @@ def test_extract_json_text_returns_input_when_no_json():
     assert extract_json_text("no json here") == "no json here"
 
 
+def test_extract_json_text_skips_quoted_post_json_without_required_keys():
+    # 投稿本文の JSON を引用してから答える応答。required のキーを持つ最後のオブジェクトを選ぶ
+    text = '投稿は {"msg": "hi"} です。\n{"decision": "warn", "candidates": ["11-xiii"], "reason": "r"}'
+    out = json.loads(extract_json_text(text, ["decision", "candidates", "reason"]))
+    assert out["decision"] == "warn"
+
+
+def test_extract_json_text_prefers_last_matching_object():
+    text = ('例: {"decision": "safe", "candidates": [], "reason": "例"}\n'
+            '回答: {"decision": "warn", "candidates": ["11-xiii"], "reason": "勧誘"}')
+    assert json.loads(extract_json_text(text, ["decision", "candidates", "reason"]))["decision"] == "warn"
+
+
+def test_extract_json_text_truncated_json_is_not_repaired():
+    # 出力上限で切れた JSON は取り出さず、そのまま返す（呼び出し側で判定エラーになる）
+    text = '{"decision": "warn", "candidates": ["11-xiii", "11-'
+    assert extract_json_text(text, ["decision"]) == text
+
+
 # --- モデル ID と切り替え ---
 
 @pytest.mark.parametrize("model,expected", [
@@ -114,6 +133,40 @@ def test_bedrock_mode_safe_does_not_choose_article():
     assert res.is_violation is False
     assert res.article_id is None
     assert len(rt.requests) == 1
+
+
+@pytest.mark.parametrize("raw", [
+    '{"decision": "maybe", "candidates": ["11-xiii"], "reason": "r"}',
+    '{"candidates": ["11-xiii"], "reason": "r"}',
+    '{"decision": "warn", "candidates": ["11-xiii"',  # 途中で切れた応答
+])
+def test_bedrock_mode_invalid_or_broken_output_is_detection_error(raw):
+    # warn/safe 以外や壊れた応答を「違反なし」と読まず、判定の失敗として扱う
+    rt = FakeRuntime([raw])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock")
+    res = det.detect("hello")
+    assert res.reason.startswith("LLM判定エラー")
+
+
+def test_bedrock_mode_decision_is_case_insensitive():
+    rt = FakeRuntime([
+        '{"decision": "WARN", "candidates": ["11-xiii"], "reason": "r"}',
+        '{"article_id": "11-xiii", "reason": "r"}',
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock")
+    assert det.detect("x").is_violation is True
+
+
+def test_bedrock_mode_article_outside_candidates_falls_back_to_first_candidate():
+    rt = FakeRuntime([
+        '{"decision": "warn", "candidates": ["11-xiii", "11-xvi"], "reason": "r"}',
+        '{"article_id": "11-i", "reason": "候補外"}',
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock")
+    assert det.detect("x").article_id == "11-xiii"
 
 
 def test_bedrock_mode_api_error_is_reported_as_detection_error():
