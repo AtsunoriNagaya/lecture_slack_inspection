@@ -31,8 +31,10 @@ import requests  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
 import app_inspect.services.violation_detector as vd  # noqa: E402
+from common.bedrock_chat import BedrockChatClient  # noqa: E402
 
-MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini"}
+MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini",
+          "bedrock": "us.amazon.nova-lite-v1:0"}
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
@@ -43,6 +45,9 @@ PRICES = {
     ("decisions", "gpt-6-luna"): {"in": 0.10, "cached": 0.10, "out": 0.0},
     ("chat", "gpt-6-luna"): {"in": 0.10, "cached": 0.01, "out": 0.50},
     ("chat", "gpt-4o-mini"): {"in": 0.15, "cached": 0.075, "out": 0.60},
+    # Amazon Bedrock（us-east-1、オンデマンド）。AWS Price List API で確認（2026-12-01）
+    ("chat", "us.amazon.nova-lite-v1:0"): {"in": 0.06, "cached": 0.06, "out": 0.24},
+    ("chat", "us.amazon.nova-micro-v1:0"): {"in": 0.035, "cached": 0.035, "out": 0.14},
 }
 
 _tl = threading.local()
@@ -74,9 +79,9 @@ class _Chat:
 
 
 class RecordingClient:
-    """openai.OpenAI の代わり。ViolationDetector は api_key と chat.completions.create だけを使う"""
+    """openai.OpenAI（または BedrockChatClient）の代わり。ViolationDetector は api_key と chat.completions.create だけを使う"""
 
-    def __init__(self, real: OpenAI):
+    def __init__(self, real):
         self._real = real
         self.api_key = real.api_key
         self.chat = _Chat(real.chat)
@@ -160,17 +165,21 @@ def load_api_key() -> str:
     raise RuntimeError("OPENAI_API_KEY（または .env の LLM_API_KEY）がありません")
 
 
-_client = None
+_clients: dict[str, RecordingClient] = {}
 _client_lock = threading.Lock()
 
 
-def get_client(prompts_from_head: bool = False) -> RecordingClient:
-    global _client
+def get_client(prompts_from_head: bool = False, backend: str = "openai") -> RecordingClient:
+    """backend が "bedrock" なら Bedrock（AWS の認証情報は AWS_PROFILE などの標準の方法で渡す）、それ以外は OpenAI"""
     with _client_lock:
-        if _client is None:
+        if backend not in _clients:
             install_patches(prompts_from_head)
-            _client = RecordingClient(OpenAI(api_key=load_api_key(), max_retries=2, timeout=60))
-    return _client
+            if backend == "bedrock":
+                real = BedrockChatClient(region=os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "us-east-1")
+            else:
+                real = OpenAI(api_key=load_api_key(), max_retries=2, timeout=60)
+            _clients[backend] = RecordingClient(real)
+    return _clients[backend]
 
 
 def cost_of(calls: list[dict]) -> float:
@@ -188,7 +197,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
            prompts_from_head: bool = False) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
-    client = get_client(prompts_from_head)
+    client = get_client(prompts_from_head, backend="bedrock" if mode == "bedrock" else "openai")
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
