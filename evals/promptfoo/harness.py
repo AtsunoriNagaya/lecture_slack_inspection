@@ -138,10 +138,12 @@ _head_cache: dict[str, str] = {}
 
 
 def _head_prompt(filename: str, default: str = "") -> str:
+    """git の版からプロンプトを読む。版は環境変数 PROMPTS_REF（既定は HEAD）。改善前後を同じ実行環境で比べるため"""
     if filename not in _head_cache:
+        ref = os.environ.get("PROMPTS_REF") or "HEAD"
         r = subprocess.run(
-            ["git", "-C", str(REPO), "show", f"HEAD:lambda/app_inspect/services/data/prompts/{filename}"],
-            capture_output=True, text=True)
+            ["git", "-C", str(REPO), "show", f"{ref}:lambda/app_inspect/services/data/prompts/{filename}"],
+            capture_output=True, text=True, encoding="utf-8")
         _head_cache[filename] = r.stdout if r.returncode == 0 else ""
     return _head_cache[filename] or _orig_load_prompt(filename, default)
 

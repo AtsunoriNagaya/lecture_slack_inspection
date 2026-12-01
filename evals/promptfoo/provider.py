@@ -4,7 +4,8 @@ promptfooconfig.yml の providers の config:
   mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）
   model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini）
   chat_output_prompt: 経路 B（luna・bedrock）の出力形式の指示のファイル名（省略時は judge_decision_chat_output.txt）
-  prompts_from_head: true なら、プロンプトを git の HEAD の版から読む（既定は false＝作業ツリーの版）
+  prompts_from_head: true なら、プロンプトを git の HEAD の版から読む（既定は false＝作業ツリーの版）。
+    環境変数 PROMPTS_REF にコミットを指定すると、HEAD の代わりにその版から読む
 
 prompt には投稿の本文（{{text}}）が入る。output は JSON の dict（is_violation・article_id・error など。harness.detect）
 """
