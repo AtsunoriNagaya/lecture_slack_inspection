@@ -15,6 +15,8 @@ class ModerationResult:
     confidence: float = 0.0
     article_id: str | None = None
     method: str | None = None
+    # 判定の段が失敗して結論を出せなかった（is_violation=False でも「違反なし」とは限らない）
+    detection_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,7 @@ def normalize_result(raw: dict) -> ModerationResult:
         confidence=raw.get("confidence", 0.0),
         article_id=raw.get("article_id"),
         method=method,
+        detection_failed=bool(raw.get("detection_failed", False)),
     )
 
 

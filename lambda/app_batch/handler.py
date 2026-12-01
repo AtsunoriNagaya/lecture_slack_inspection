@@ -47,6 +47,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
         scanned = 0
         violations = 0
         duplicates = 0
+        detection_failures: list[str] = []
         next_oldest: Optional[str] = None
 
         for msg in iter_channel_messages(slack, channel_id, oldest=oldest, latest=latest, sleep_ms=cfg.sleep_ms):
@@ -61,6 +62,11 @@ def lambda_handler(event: dict, context: Any) -> dict:
                 continue
 
             result = _moderate(cfg, openai_client, text)
+            if getattr(result, "detection_failed", False) is True:
+                # 判定できなかった投稿を「違反なし」として飛ばさず、ts を残して後で確認できるようにする（O-4）
+                detection_failures.append(msg.get("ts"))
+                log_info(ctx, action="batch_detection_failed", ts=msg.get("ts"))
+                continue
             if not result.is_violation:
                 continue
 
@@ -90,6 +96,7 @@ def lambda_handler(event: dict, context: Any) -> dict:
         emit_metric(ctx, "BatchScanned", scanned)
         emit_metric(ctx, "BatchViolations", violations)
         emit_metric(ctx, "BatchDuplicates", duplicates)
+        emit_metric(ctx, "BatchDetectionFailed", len(detection_failures))
         emit_metric(ctx, "BatchTotalMs", timer.ms(), unit="Milliseconds")
 
         result = {
@@ -97,6 +104,8 @@ def lambda_handler(event: dict, context: Any) -> dict:
             "scanned": scanned,
             "violations": violations,
             "duplicates": duplicates,
+            "detection_failed": len(detection_failures),
+            "detection_failed_ts": detection_failures[:50],
             "dry_run": dry_run,
             "next_oldest": next_oldest,
         }

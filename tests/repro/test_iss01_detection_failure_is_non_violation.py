@@ -3,6 +3,10 @@ ISS-01: 違反かどうかを決める段の失敗が「違反なし」になる
 docs/requirements/issues.md の該当の節: ## 詳細 > ### ISS-01 違反かどうかを決める段の失敗が「違反なし」になる
 
 今の動きを固定する特性テスト。不具合を直したら期待値を書き換えること。
+
+対応（最終課題 PJT04 の O-4）: ViolationDetector の返り値（is_violation=False・理由が LLM判定エラー）は変えず、
+run_moderation が detection_failed を付け、inspection_flow が管理者に「要確認」として知らせる。
+通知と編集時の扱いのテストは tests/unit/test_detection_failure.py。
 """
 
 import json
@@ -81,6 +85,8 @@ def test_run_moderation_detector_exception_returns_non_violation(mocker):
 
     assert result.is_violation is False
     assert result.method is None
+    # 対応後（O-4）: 「違反なし」と区別できるよう、判定できなかった印が付く
+    assert result.detection_failed is True
 
 
 def test_contrast_stage2_failure_preserves_violation():

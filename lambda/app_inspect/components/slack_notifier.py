@@ -105,6 +105,33 @@ def send_new_violation_alert(
     )
 
 
+def send_detection_failure_alert(
+    *,
+    slack_client: Any,
+    cfg: Any,
+    raw_channel_id: str,
+    post_text: str,
+    post_link: str | None,
+    reason: str,
+    edited: bool = False,
+) -> dict:
+    """判定の段が失敗した投稿を、管理者チャンネルに「要確認」として知らせる（見逃しにしないため。ISS-01・O-4）。
+
+    違反と決まったわけではないので、投稿者への警告や承認ボタン・Notion の違反記録は作らない。
+    """
+    kind = "編集された投稿" if edited else "投稿"
+    link_line = f"\n投稿リンク: {post_link}" if post_link else f"\nチャンネル: <#{raw_channel_id}>"
+    return slack_client.chat_postMessage(
+        channel=cfg.alert_private_channel_id,
+        text=(
+            f"〖要確認〗{kind}の違反判定ができませんでした。目視で確認してください。"
+            f"{link_line}"
+            f"\n投稿（冒頭）: {_truncate_text(post_text)}"
+            f"\n理由: {_truncate_text(reason)}"
+        ),
+    )
+
+
 def send_edit_still_violation_reply(
     *,
     slack_client: Any,
