@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import contextvars
 import threading
 import time
 from pathlib import Path
@@ -50,13 +51,18 @@ PRICES = {
     ("chat", "us.amazon.nova-micro-v1:0"): {"in": 0.035, "cached": 0.035, "out": 0.14},
 }
 
-_tl = threading.local()
+# 1 投稿の判定中の API の呼び出しの記録。判定のコードが並列に呼ぶ（組み合わせの判定）場合も、
+# context をコピーして実行すれば同じリストに記録される
+_calls_var: contextvars.ContextVar[list] = contextvars.ContextVar("calls")
 
 
 def _calls() -> list:
-    if not hasattr(_tl, "calls"):
-        _tl.calls = []
-    return _tl.calls
+    try:
+        return _calls_var.get()
+    except LookupError:
+        calls: list = []
+        _calls_var.set(calls)
+        return calls
 
 
 class _Completions:
@@ -197,24 +203,25 @@ def cost_of(calls: list[dict]) -> float:
 
 def detect(text: str, mode: str = "decisions", model: str | None = None, retries: int = 2,
            prompts_from_head: bool = False, chat_output_prompt: str | None = None,
-           translate_model: str | None = None) -> dict:
+           translate_model: str | None = None, decision_prompts: list[str] | None = None) -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
     model = model or MODELS[mode]
     client = get_client(prompts_from_head, backend="bedrock" if mode == "bedrock" else "openai")
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
-        _tl.calls = []
+        _calls_var.set([])
         det = vd.ViolationDetector(openai_client=client, judge_model=model, detection_mode=mode,
-                                   chat_output_prompt=chat_output_prompt, translate_model=translate_model)
+                                   chat_output_prompt=chat_output_prompt, translate_model=translate_model,
+                                   decision_prompts=decision_prompts)
         t0 = time.time()
         try:
             res = det.detect(text)
         except Exception as e:  # detect は通常は例外を外に出さないが、念のため
-            last_err, calls = f"exception: {e}", list(_tl.calls)
+            last_err, calls = f"exception: {e}", list(_calls())
             continue
         sec = round(time.time() - t0, 3)
-        calls = list(_tl.calls)
+        calls = list(_calls())
         if res.reason.startswith(ERROR_PREFIX):
             last_err = res.reason[:300]
             continue

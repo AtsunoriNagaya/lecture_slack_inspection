@@ -4,6 +4,8 @@
 context が十分広いモデルを用いる前提かつ、条文数も少数 (24+α) なので、
 articles.json + extra_articles (WS ローカルルール) を全部 LLM に渡す方式に統一。
 """
+from concurrent.futures import ThreadPoolExecutor
+import contextvars
 from functools import lru_cache
 import json
 import logging
@@ -123,11 +125,18 @@ class ViolationDetector:
         detection_mode: Optional[str] = None,
         chat_output_prompt: Optional[str] = None,
         translate_model: Optional[str] = None,
+        decision_prompts: Optional[list[str]] = None,
     ):
         self.client = openai_client
         self.judge_model = judge_model
         # bedrock の方式で、日本語以外の投稿を判定の前に英訳するモデル（未設定なら訳さない）
         self.translate_model = translate_model or os.environ.get("TRANSLATE_MODEL") or None
+        # bedrock の方式で使う判定方針のプロンプト（prompts/ のファイル名）。2 つ以上なら並列に判定し、
+        # どれか 1 つでも warn なら警告する（見逃しを減らすための組み合わせ）
+        if decision_prompts is None:
+            env = os.environ.get("DECISION_PROMPTS", "")
+            decision_prompts = [p.strip() for p in env.split(",") if p.strip()]
+        self.decision_prompts = decision_prompts or ["judge_decision.txt"]
         # 経路 B の出力形式の指示（prompts/ のファイル名）。評価で出力形式を比べるときに差し替える
         self.chat_output_prompt = chat_output_prompt or "judge_decision_chat_output.txt"
 
@@ -197,7 +206,13 @@ class ViolationDetector:
         elif self.detection_mode == "bedrock":
             # Bedrock には Decisions API に当たる機能がないので、経路 B（通常の呼び出しで
             # warn/safe と条文の候補を出す方式）を Bedrock のモデルで動かす
-            result = self._judge_by_chat_pipeline(self._with_translation(text), articles)
+            judge_text = self._with_translation(text)
+            if len(self.decision_prompts) > 1:
+                result = self._judge_by_ensemble(judge_text, articles)
+            else:
+                result = self._judge_by_chat_pipeline(
+                    judge_text, articles, decision_prompt=self.decision_prompts[0]
+                )
             method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
@@ -475,10 +490,57 @@ class ViolationDetector:
             "candidates": candidate_ids,
         }
 
-    def _judge_by_chat_pipeline(self, text: str, articles: list) -> dict:
+    def _judge_by_ensemble(self, text: str, articles: list) -> dict:
+        """複数の判定方針で並列に判定し、どれか 1 つでも warn なら警告する。
+
+        条文の選択は、warn とした判定の候補をまとめて 1 回だけ行う。どれも warn でなく、
+        判定の失敗が 1 つでもあれば、「違反なし」ではなく判定の失敗を返す（見逃しを避けるため）。
+        """
+        prompts = self.decision_prompts
+
+        def run(prompt_file: str) -> dict:
+            return self._judge_by_chat_pipeline(
+                text, articles, decision_prompt=prompt_file, pick_article=False
+            )
+
+        # 呼び出しの記録（contextvars）を各スレッドへ引き継ぐため、context をコピーして実行する
+        with ThreadPoolExecutor(max_workers=len(prompts)) as ex:
+            futures = [ex.submit(contextvars.copy_context().run, run, p) for p in prompts]
+            results = [f.result() for f in futures]
+
+        warned = [r for r in results if r.get("is_violation")]
+        if warned:
+            candidate_ids: list[str] = []
+            for r in warned:
+                for cid in r.get("candidates", []):
+                    if cid not in candidate_ids:
+                        candidate_ids.append(cid)
+            first_reason = warned[0].get("reason", "")
+            article_id, reason = self._pick_article(
+                text, candidate_ids[:TOP_K], articles, first_reason
+            )
+            return {
+                "is_violation": True,
+                "confidence": 0.8,
+                "article_id": article_id,
+                "reason": f"[ensemble {len(warned)}/{len(results)}] {reason}",
+                "candidates": candidate_ids[:TOP_K],
+            }
+        errors = [r for r in results if str(r.get("reason", "")).startswith("LLM判定エラー")]
+        if errors:
+            return errors[0]
+        return results[0]
+
+    def _judge_by_chat_pipeline(
+        self,
+        text: str,
+        articles: list,
+        decision_prompt: str = "judge_decision.txt",
+        pick_article: bool = True,
+    ) -> dict:
         articles_text = _articles_text(articles)
 
-        template = _load_prompt("judge_decision.txt")
+        template = _load_prompt(decision_prompt)
         part1 = _render_template(template, articles_text=articles_text).replace(
             _DECISION_TEXT_PLACEHOLDER, text
         )
@@ -545,7 +607,7 @@ class ViolationDetector:
                 else:
                     candidate_ids = []
 
-            if is_warn:
+            if is_warn and pick_article:
                 article_id, step2_reason = self._pick_article(
                     text, candidate_ids, articles, step1_reason
                 )
