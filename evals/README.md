@@ -137,6 +137,26 @@ npx promptfoo view
 
 ---
 
+## Amazon Bedrock で測る
+
+判定の方式 `bedrock`（経路 B を Bedrock の Converse API で動かす。既定のモデルは `us.amazon.nova-lite-v1:0`）を、Bedrock だけを流す設定 `promptfooconfig.bedrock.yml` で測ります。OpenAI の API キーは要りません。AWS の認証情報は、AWS CLI と同じ方法（`AWS_PROFILE` など）で渡します。
+
+```bash
+cd evals/promptfoo
+export AWS_PROFILE=<Bedrock を呼べるプロファイル>
+export AWS_REGION=us-east-1
+export PROMPTFOO_PYTHON=$PWD/../.venv/bin/python   # Windows では ..\.venv\Scripts\python.exe
+export PROMPTFOO_DISABLE_TELEMETRY=1
+
+npx promptfoo eval -c promptfooconfig.bedrock.yml --repeat 3 --no-cache -o output/results.json
+../.venv/bin/python summarize.py output/results.json --csv output/summary.csv
+```
+
+- モデルを替えるときは `promptfooconfig.bedrock.yml` の `model` を変える（例: `us.amazon.nova-micro-v1:0`）。単価は `harness.py` の `PRICES` に足す
+- 費用の目安: Nova Lite で 354 件 × 1 回あたり約 0.08 ドル（1 件あたり約 3,500 トークン）
+
+---
+
 ## 注意
 
 - データセットと結果（`datasets/`・`output/`）は commit しない。結果には投稿の本文が入る
