@@ -118,9 +118,12 @@ class ViolationDetector:
         judge_model: str,
         articles_path: Optional[str] = None,
         detection_mode: Optional[str] = None,
+        chat_output_prompt: Optional[str] = None,
     ):
         self.client = openai_client
         self.judge_model = judge_model
+        # 経路 B の出力形式の指示（prompts/ のファイル名）。評価で出力形式を比べるときに差し替える
+        self.chat_output_prompt = chat_output_prompt or "judge_decision_chat_output.txt"
 
         mode_raw = detection_mode if detection_mode is not None else os.environ.get("DETECTION_MODE")
         mode = mode_raw.strip().lower() if mode_raw else ""
@@ -453,7 +456,7 @@ class ViolationDetector:
             _DECISION_TEXT_PLACEHOLDER, text
         )
         part2 = _load_prompt("article_guide.txt")
-        part3 = _load_prompt("judge_decision_chat_output.txt")
+        part3 = _load_prompt(self.chat_output_prompt)
         prompt = part1 + part2 + part3
 
         article_ids = [a["id"] for a in articles]

@@ -49,7 +49,8 @@ def make(testcases_path: str) -> dict:
 def pattern(part: str) -> str:
     split = json.loads(SPLIT_PATH.read_text(encoding="utf-8"))
     ids = "|".join(split[part])
-    return f"^({ids})-"
+    # description は「W01-ja [違反] ...」か、言語混在なら「X01 [違反] ...」の形
+    return f"^({ids})[- ]"
 
 
 if __name__ == "__main__":
