@@ -157,6 +157,15 @@ class InfraStack(Stack):
             description="Comma-separated decision-policy prompt files used in bedrock mode. With two or more, they are judged in parallel and the post is flagged if any of them warns (reduces misses).",
         )
 
+        injection_check = CfnParameter(
+            self,
+            "InjectionCheck",
+            type="String",
+            default="true",
+            allowed_values=["true", "false"],
+            description="In bedrock mode, also check in parallel whether a post tries to manipulate the automated moderation; if so, alert admins even when the judgement is safe.",
+        )
+
         min_severity_to_alert = CfnParameter(
             self,
             "MinSeverityToAlert",
@@ -214,6 +223,7 @@ class InfraStack(Stack):
                 "OPENAI_MODEL": openai_model.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
                 "DECISION_PROMPTS": decision_prompts.value_as_string,
+                "INJECTION_CHECK": injection_check.value_as_string,
                 "MIN_SEVERITY_TO_ALERT": min_severity_to_alert.value_as_string,
                 "USE_MOCK_OPENAI": "false",
             },
@@ -340,6 +350,7 @@ class InfraStack(Stack):
                 "NOTION_ARTICLES_DB_ID": notion_articles_db_id.value_as_string,
                 "DETECTION_MODE": detection_mode.value_as_string,
                 "DECISION_PROMPTS": decision_prompts.value_as_string,
+                "INJECTION_CHECK": injection_check.value_as_string,
                 "USE_MOCK_OPENAI": "false",
                 "BATCH_MAX_MESSAGES_PER_INVOKE": "2000",
                 "BATCH_SLEEP_MS": "100",
