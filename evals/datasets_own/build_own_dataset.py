@@ -20,8 +20,8 @@ OUT = Path(__file__).resolve().parent / "own_posts.jsonl"
 
 # (scenario_id, is_violation, article, category, intent, degree, note, {lang: text})
 SCENARIOS = [
-    ("OW01", True, "11-xiii", "私物の売買の持ちかけ", "営業", "明確な違反",
-     "受講生に中古の GPU の購入を持ちかける売買。方針 warn 2（売買の持ちかけ）",
+    ("OW01", True, "11-x", "私物の売買の持ちかけ", "営業", "明確な違反",
+     "受講生に中古の GPU の購入を持ちかける売買。方針 warn 2（売買の持ちかけ）。条文は、提供データの同じ種類の投稿（W09）と条文の選び方（article_guide.txt）に合わせて 11-x（O-2 で 11-xiii から修正）",
      {"ja": "研究で使っていたGPU（RTX 4090）を手放します。相場より安く譲るので、欲しい人はDMで値段の相談をしてください。",
       "en": "I'm selling the GPU (RTX 4090) I used for research. I'll let it go below market price, so DM me if you want it and we can talk price.",
       "sw": "Ninauza GPU (RTX 4090) niliyokuwa nikitumia kwa utafiti. Nitaiuza kwa bei ya chini kuliko sokoni, kwa hiyo nitumie ujumbe binafsi kama unaitaka tujadiliane bei.",
