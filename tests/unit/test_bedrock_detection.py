@@ -169,6 +169,120 @@ def test_bedrock_mode_article_outside_candidates_falls_back_to_first_candidate()
     assert det.detect("x").article_id == "11-xiii"
 
 
+# --- 判定の前の英訳（translate_model） ---
+
+NOVA_MICRO = "us.amazon.nova-micro-v1:0"
+
+
+def test_translation_is_added_for_non_japanese_post():
+    rt = FakeRuntime([
+        "Can someone lend me their account?",                                    # 英訳
+        '{"decision": "warn", "candidates": ["reg-3"], "reason": "r"}',          # 判定
+        '{"article_id": "reg-3", "reason": "r"}',                                # 条文の選択
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    res = det.detect("Kuna mtu anaweza kuniazima akaunti yake?")
+    assert res.is_violation is True
+    assert rt.requests[0]["modelId"] == NOVA_MICRO
+    judge_prompt = rt.requests[1]["messages"][0]["content"][0]["text"]
+    assert "Kuna mtu anaweza kuniazima akaunti yake?" in judge_prompt  # 原文も残す
+    assert "Can someone lend me their account?" in judge_prompt
+
+
+def test_japanese_post_is_not_translated():
+    rt = FakeRuntime(['{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}'])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    det.detect("こんにちは、よろしくお願いします")
+    assert len(rt.requests) == 1
+    assert rt.requests[0]["modelId"] == NOVA_LITE
+
+
+def test_translation_failure_falls_back_to_original_text():
+    rt = FakeRuntime([
+        RuntimeError("ThrottlingException"),
+        '{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}',
+    ])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock", translate_model=NOVA_MICRO)
+    res = det.detect("Habari za asubuhi")
+    assert res.is_violation is False
+    assert not res.reason.startswith("LLM判定エラー")
+    assert "英訳" not in rt.requests[1]["messages"][0]["content"][0]["text"]
+
+
+def test_no_translation_without_translate_model(monkeypatch):
+    monkeypatch.delenv("TRANSLATE_MODEL", raising=False)
+    rt = FakeRuntime(['{"decision": "safe", "candidates": ["11-xvi"], "reason": "r"}'])
+    det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                            detection_mode="bedrock")
+    det.detect("Habari za asubuhi")
+    assert len(rt.requests) == 1
+
+
+# --- 複数の判定方針の組み合わせ（decision_prompts） ---
+
+class RoutingRuntime:
+    """プロンプトの中身で応答を変える偽物（並列に呼ばれるため順番に依存しない）"""
+
+    def __init__(self, routes, default):
+        self.routes = routes  # [(プロンプトに含まれる文字列, 応答)]
+        self.default = default
+        self.requests = []
+
+    def converse(self, **kw):
+        self.requests.append(kw)
+        prompt = kw["messages"][0]["content"][0]["text"]
+        item = next((resp for key, resp in self.routes if key in prompt), self.default)
+        if isinstance(item, Exception):
+            raise item
+        return {"output": {"message": {"content": [{"text": item}]}}, "usage": {"inputTokens": 1, "outputTokens": 1}}
+
+
+ENSEMBLE = ["judge_decision.txt", "judge_decision_baseline.txt"]
+# 2 つの方針の文面の違い（judge_decision.txt にだけある記述）で、どちらの判定かを見分ける
+ONLY_IN_MAIN = "丁寧な依頼・質問・確認の形"
+WARN = '{"decision": "warn", "candidates": ["reg-3"], "reason": "w"}'
+SAFE = '{"decision": "safe", "candidates": ["11-xvi"], "reason": "s"}'
+ARTICLE = '{"article_id": "reg-3", "reason": "a"}'
+
+
+def _ensemble_detector(rt):
+    return ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
+                             detection_mode="bedrock", decision_prompts=ENSEMBLE)
+
+
+def test_ensemble_warns_when_any_policy_warns():
+    # 改善版の方針は safe、変更前の方針は warn → 警告する
+    rt = RoutingRuntime([("候補の条文", ARTICLE), (ONLY_IN_MAIN, SAFE)], default=WARN)
+    res = _ensemble_detector(rt).detect("x")
+    assert res.is_violation is True
+    assert res.article_id == "reg-3"
+    assert "[ensemble 1/2]" in res.reason
+    assert len(rt.requests) == 3  # 判定 2 回＋条文の選択 1 回
+
+
+def test_ensemble_safe_when_all_policies_safe():
+    rt = RoutingRuntime([], default=SAFE)
+    res = _ensemble_detector(rt).detect("x")
+    assert res.is_violation is False
+    assert len(rt.requests) == 2
+
+
+def test_ensemble_error_is_not_treated_as_safe():
+    # 一方が失敗し、もう一方が safe → 「違反なし」にせず判定の失敗
+    rt = RoutingRuntime([(ONLY_IN_MAIN, RuntimeError("ThrottlingException"))], default=SAFE)
+    res = _ensemble_detector(rt).detect("x")
+    assert res.reason.startswith("LLM判定エラー")
+
+
+def test_decision_prompts_from_env(monkeypatch):
+    monkeypatch.setenv("DECISION_PROMPTS", "judge_decision.txt, judge_decision_baseline.txt")
+    det = ViolationDetector(openai_client=None, judge_model=NOVA_LITE, detection_mode="bedrock")
+    assert det.decision_prompts == ENSEMBLE
+
+
 def test_bedrock_mode_api_error_is_reported_as_detection_error():
     rt = FakeRuntime([RuntimeError("ThrottlingException")])
     det = ViolationDetector(openai_client=BedrockChatClient(runtime=rt), judge_model=NOVA_LITE,
