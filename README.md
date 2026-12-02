@@ -7,7 +7,7 @@ Slack 監視 App の違反検知を Amazon Bedrock（Amazon Nova）に移し、�
 - 課題 1（誤検知）と課題 2（言語による精度差）に取り組みました。運営が最も重視する「警告すべき投稿を見逃さないこと」を前提条件とし、どの改善でも取りこぼしを変更前より増やさないことを採用の条件にしました
 - 現在の判定方式（新方式の経路 B）を Bedrock で動かし、提供データセット 354 件でベースラインを測りました（`docs/final_project/baseline_nova_lite.md`）
 - 改善案を 6 つ試し、2 つの判定方針の組み合わせ（案 E）を採用しました（`docs/final_project/experiments.md`）
-- 任意要件として、評価用データの追加（O-1）と、判定できなかったときに見逃しにしない扱い（O-4、`docs/final_project/o4_detection_failure.md`）に取り組みました
+- 任意要件として、評価用データの追加（O-1）、判定できなかったときに見逃しにしない扱い（O-4、`docs/final_project/o4_detection_failure.md`）、評価の CI（O-5、`.github/workflows/eval.yml`。Bedrock の評価はリポジトリの変数 `AWS_EVAL_ROLE_ARN` を設定したときに動く）に取り組みました
 
 | 方式 | データ | 取りこぼし | 誤検知 | 再現率 | 適合率 | 1 投稿あたりの費用 |
 |---|---|---|---|---|---|---|

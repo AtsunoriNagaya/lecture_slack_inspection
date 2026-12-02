@@ -1,0 +1,118 @@
+# 判定のプロンプト・処理・評価の設定を変えたときに、精度の低下に気づくための評価の CI（最終課題 PJT04 の O-5）
+#
+# - check: AWS なしで常に動く。判定まわりのテスト、自作の評価データの変換、評価の設定が参照するプロンプトの有無を確かめる
+# - bedrock-eval: リポジトリの変数 AWS_EVAL_ROLE_ARN（GitHub の OIDC で引き受ける IAM ロール）を設定したときだけ動く。
+#   自作の評価データ（56 件。提供データセットは公開できないため使わない）を改善版の設定で判定し、
+#   evals/promptfoo/thresholds.json の基準（取りこぼし・再現率・判定の失敗・誤検知）を下回ったら失敗にする
+name: eval
+
+on:
+  pull_request:
+    paths:
+      - "lambda/app_inspect/services/violation_detector.py"
+      - "lambda/app_inspect/services/data/prompts/**"
+      - "lambda/common/bedrock_chat.py"
+      - "evals/**"
+      - ".github/workflows/eval.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install -r requirements.txt pyyaml
+
+      - name: Detection tests
+        run: pytest tests/unit/test_bedrock_detection.py tests/unit/test_detection_failure.py -v
+
+      - name: Convert own evaluation data
+        working-directory: evals/promptfoo
+        run: |
+          mkdir -p datasets
+          python load_dataset.py ../datasets_own/own_posts.jsonl --output datasets/own_testcases.yaml
+
+      - name: Check prompt files referenced by eval configs
+        working-directory: evals/promptfoo
+        run: |
+          python - <<'EOF'
+          import glob, sys, yaml
+          from pathlib import Path
+          prompts = Path("../../lambda/app_inspect/services/data/prompts")
+          missing = []
+          for cfg_path in sorted(glob.glob("promptfooconfig*.yml")):
+              cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+              for p in cfg.get("providers", []):
+                  c = p.get("config", {}) or {}
+                  files = list(c.get("decision_prompts") or [])
+                  if c.get("chat_output_prompt"):
+                      files.append(c["chat_output_prompt"])
+                  missing += [f"{cfg_path}: {f}" for f in files if not (prompts / f).exists()]
+          if missing:
+              print("[NG] missing prompt files:", *missing, sep="\n  ")
+              sys.exit(1)
+          print("[OK] all prompt files exist")
+          EOF
+
+  bedrock-eval:
+    needs: check
+    if: ${{ vars.AWS_EVAL_ROLE_ARN != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      PROMPTFOO_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install -r requirements.txt pyyaml
+          cd evals && npm ci
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Evaluate on own data (Bedrock, ensemble)
+        working-directory: evals/promptfoo
+        run: |
+          export PROMPTFOO_PYTHON="$(which python)"
+          mkdir -p datasets output
+          python load_dataset.py ../datasets_own/own_posts.jsonl --output datasets/own_testcases.yaml
+          sed 's|file://datasets/testcases.yaml|file://datasets/own_testcases.yaml|' promptfooconfig.bedrock.ensemble.yml > ci_config.yml
+          npx promptfoo eval -c ci_config.yml --no-cache -o output/ci_results.json || true
+          python summarize.py output/ci_results.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check thresholds
+        working-directory: evals/promptfoo
+        run: python check_thresholds.py output/ci_results.json
