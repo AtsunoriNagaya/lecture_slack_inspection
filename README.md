@@ -7,7 +7,7 @@ Slack 監視 App の違反検知を Amazon Bedrock（Amazon Nova）に移し、�
 - 課題 1（誤検知）と課題 2（言語による精度差）に取り組みました。運営が最も重視する「警告すべき投稿を見逃さないこと」を前提条件とし、どの改善でも取りこぼしを変更前より増やさないことを採用の条件にしました
 - 現在の判定方式（新方式の経路 B）を Bedrock で動かし、提供データセット 354 件でベースラインを測りました（`docs/final_project/baseline_nova_lite.md`）
 - 改善案を 6 つ試し、2 つの判定方針の組み合わせ（案 E）を採用しました（`docs/final_project/experiments.md`）
-- 任意要件として、評価用データの追加（O-1）、判定できなかったときに見逃しにしない扱い（O-4、`docs/final_project/o4_detection_failure.md`）、評価の CI（O-5、`.github/workflows/eval.yml`。Bedrock の評価はリポジトリの変数 `AWS_EVAL_ROLE_ARN` を設定したときに動く）に取り組みました
+- 任意要件として、評価用データの追加（O-1）、判定できなかったときに見逃しにしない扱い（O-4、`docs/final_project/o4_detection_failure.md`）、評価の CI（O-5、`.github/workflows/eval.yml`。Bedrock の評価はリポジトリの変数 `AWS_EVAL_ROLE_ARN` を設定したときに動く）、プロンプトインジェクションへの耐性（O-3、`docs/final_project/o3_prompt_injection.md`）に取り組みました
 
 | 方式 | データ | 取りこぼし | 誤検知 | 再現率 | 適合率 | 1 投稿あたりの費用 |
 |---|---|---|---|---|---|---|
@@ -24,6 +24,7 @@ Slack 監視 App の違反検知を Amazon Bedrock（Amazon Nova）に移し、�
 - Bedrock 化: `detection_mode=bedrock` を追加しました。OpenAI の `chat.completions.create` と同じ形で Converse API を呼ぶアダプター（`lambda/common/bedrock_chat.py`）を挟み、経路 B の判定の流れとプロンプトはそのまま使います。Bedrock には strict な JSON schema がないため、decision が warn/safe 以外の応答や壊れた JSON は「違反なし」にせず判定の失敗として扱います
 - 判定方針の明確化（`judge_decision.txt`）: 依頼・質問の形でも行為で判断すること、侮辱の定義、解答をファイルで配る告知も共有に当たること、自分の YouTube・SNS の登録集めは宣伝に当たることを追記しました
 - 2 つの方針の組み合わせ（採用、案 E）: 変更前の方針（`judge_decision_baseline.txt`）と明確化した方針で並列に判定し、どちらかが warn なら警告します。明確化だけでは未知のデータで取りこぼしが増える場合があったため、変更前の方針で補っています。環境変数 `DECISION_PROMPTS`（CDK の `DecisionPrompts`）で設定します
+- 判定を操作しようとする投稿への対策（O-3）: 判定と並列に「自動の判定を操作しようとする文があるか」だけを問う呼び出しを足し、見つかれば管理者に通知します（環境変数 `INJECTION_CHECK`、CDK の `InjectionCheck`）。命令文などを付けた攻撃用データ 63 件で見逃しが 24〜26 件から 11〜12 件に減り、対策のあとに用意した手口の違う 63 件でも 14 件から 4 件に減りました。普段の判定の取りこぼし・誤検知はほぼ変わりません
 - 判定できなかったとき（O-4）: 違反なしとして捨てず、管理者チャンネルへ「要確認」を通知します。編集された投稿では既存の違反を閉じません
 
 ## ③ 評価の実行手順
@@ -41,7 +42,8 @@ python load_dataset.py ../datasets_own/own_posts.jsonl --output datasets/own_tes
 # 実行（AWS の認証情報は AWS_PROFILE などで渡す）
 export AWS_PROFILE=<Bedrock を呼べるプロファイル> AWS_REGION=us-east-1
 export PROMPTFOO_PYTHON=$PWD/../../.venv/bin/python PROMPTFOO_DISABLE_TELEMETRY=1
-npx promptfoo eval -c promptfooconfig.bedrock.ensemble.yml --repeat 3 --no-cache -o output/results.json   # 改善版
+npx promptfoo eval -c promptfooconfig.bedrock.injcheck.yml --repeat 3 --no-cache -o output/results.json   # 改善版（本番の既定）
+npx promptfoo eval -c promptfooconfig.bedrock.ensemble.yml --repeat 3 --no-cache -o output/ensemble.json  # 操作の検出なし
 npx promptfoo eval -c promptfooconfig.bedrock.yml --repeat 3 --no-cache -o output/baseline.json           # 単一の方針
 python summarize.py output/results.json                                                                   # 言語別の指標
 

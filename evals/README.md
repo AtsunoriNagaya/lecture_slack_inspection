@@ -164,7 +164,7 @@ npx promptfoo eval -c promptfooconfig.bedrock.yml --repeat 3 --no-cache -o outpu
 | ジョブ | 動く条件 | 内容 |
 |---|---|---|
 | `check` | 常に | 判定まわりのテスト、自作データの変換、評価の設定が参照するプロンプトのファイルの有無 |
-| `bedrock-eval` | リポジトリの変数 `AWS_EVAL_ROLE_ARN` を設定したとき | 自作データ（56 件）を改善版の設定（`promptfooconfig.bedrock.ensemble.yml`）で判定し、`thresholds.json` の基準と比べる（`check_thresholds.py`） |
+| `bedrock-eval` | リポジトリの変数 `AWS_EVAL_ROLE_ARN` を設定したとき | 自作データ（56 件）を改善版の設定（`promptfooconfig.bedrock.injcheck.yml`。本番の既定と同じく操作の検出あり）で判定し、`thresholds.json` の基準と比べる（`check_thresholds.py`） |
 
 - 提供データセットは公開できないため、CI では自作データだけを使う。提供データでの評価は手元で行う
 - 基準は、自作データでの変更前の方針の値（取りこぼし 4・再現率 0.857）。見逃しを変更前より増やさないことを条件にしている（`thresholds.json` の `_note`）

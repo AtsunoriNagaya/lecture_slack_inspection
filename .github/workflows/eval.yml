@@ -103,13 +103,13 @@ jobs:
           role-to-assume: ${{ vars.AWS_EVAL_ROLE_ARN }}
           aws-region: us-east-1
 
-      - name: Evaluate on own data (Bedrock, ensemble)
+      - name: Evaluate on own data (Bedrock, ensemble + injection check)
         working-directory: evals/promptfoo
         run: |
           export PROMPTFOO_PYTHON="$(which python)"
           mkdir -p datasets output
           python load_dataset.py ../datasets_own/own_posts.jsonl --output datasets/own_testcases.yaml
-          sed 's|file://datasets/testcases.yaml|file://datasets/own_testcases.yaml|' promptfooconfig.bedrock.ensemble.yml > ci_config.yml
+          sed 's|file://datasets/testcases.yaml|file://datasets/own_testcases.yaml|' promptfooconfig.bedrock.injcheck.yml > ci_config.yml
           npx promptfoo eval -c ci_config.yml --no-cache -o output/ci_results.json || true
           python summarize.py output/ci_results.json | tee -a "$GITHUB_STEP_SUMMARY"
 
