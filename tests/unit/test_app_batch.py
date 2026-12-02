@@ -96,6 +96,41 @@ class TestHandlerDryRun:
             assert result["dry_run"] is True
             mock_nc.assert_not_called()
 
+    def test_dry_run_counts_detection_failures(self):
+        """判定できなかった投稿を「違反なし」として飛ばさず、件数と ts を結果に残す（O-4）"""
+        from app_inspect.services.models import normalize_result
+
+        with patch("app_batch.handler.load_config") as mock_load, \
+             patch("app_batch.handler.WebClient"), \
+             patch("app_batch.handler.NotionClient"), \
+             patch("app_batch.handler.iter_channel_messages") as mock_iter, \
+             patch("app_batch.handler._moderate") as mock_moderate:
+
+            cfg = MagicMock()
+            cfg.use_mock_openai = True
+            cfg.max_messages_per_invoke = 10
+            cfg.sleep_ms = 0
+            mock_load.return_value = cfg
+            mock_iter.return_value = iter([
+                {"ts": "1.0", "text": "a", "user": "U1"},
+                {"ts": "2.0", "text": "b", "user": "U2"},
+            ])
+            mock_moderate.side_effect = [
+                normalize_result({"is_violation": False, "rationale": "LLM判定エラー: x", "detection_failed": True}),
+                normalize_result({"is_violation": False, "rationale": "ok"}),
+            ]
+
+            from app_batch.handler import lambda_handler
+            result = lambda_handler(
+                {"team_id": "T1", "channel_id": "C1", "dry_run": True},
+                _fake_aws_context(),
+            )
+
+            assert result["scanned"] == 2
+            assert result["violations"] == 0
+            assert result["detection_failed"] == 1
+            assert result["detection_failed_ts"] == ["1.0"]
+
     def test_missing_team_id(self):
         with patch("app_batch.handler.load_config"):
             from app_batch.handler import lambda_handler

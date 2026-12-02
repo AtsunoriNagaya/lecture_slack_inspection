@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from common.notion_client import NotionClient
-from common.observability import log_error, log_info
+from common.observability import emit_metric, log_error, log_info
 
 from ..components.slack_identity import resolve_slack_identity
 from ..components.slack_notifier import (
+    send_detection_failure_alert,
     send_edit_closed_reply,
     send_edit_still_violation_reply,
     send_new_violation_alert,
@@ -158,6 +159,51 @@ def _create_violation_record_and_alert(
     return {"statusCode": 200, "body": "ok"}
 
 
+def _handle_detection_failure(
+    *,
+    context: Any,
+    cfg: Any,
+    inspect_event: InspectEvent,
+    slack_client: Any,
+    result: ModerationResult,
+    edited: bool,
+) -> dict:
+    """判定できなかった投稿を「違反なし」として捨てず、記録して管理者に知らせる（ISS-01・O-4）。
+
+    編集された投稿でも状態は変えない（「違反なし」と読んで既存の違反を閉じないため）。
+    """
+    log_error(
+        context,
+        action="detection_failed",
+        error=RuntimeError(result.rationale[:300]),
+        message_ts=inspect_event.message_ts,
+        edited=edited,
+    )
+    emit_metric(context, "DetectionFailed", 1)
+    try:
+        post_link = None
+        try:
+            post_link = slack_client.chat_getPermalink(
+                channel=inspect_event.channel_id,
+                message_ts=inspect_event.message_ts,
+            ).get("permalink")
+        except Exception as e:
+            log_error(context, action="get_permalink", error=e)
+        send_detection_failure_alert(
+            slack_client=slack_client,
+            cfg=cfg,
+            raw_channel_id=inspect_event.channel_id,
+            post_text=inspect_event.text,
+            post_link=post_link,
+            reason=result.rationale,
+            edited=edited,
+        )
+        log_info(context, action="detection_failure_alert_sent", message_ts=inspect_event.message_ts)
+    except Exception as e:
+        log_error(context, action="detection_failure_alert", error=e)
+    return {"statusCode": 200, "body": "detection_failed"}
+
+
 def handle_new_message(
     *,
     context: Any,
@@ -168,6 +214,12 @@ def handle_new_message(
     moderate_text: Callable[[str], ModerationResult],
 ) -> dict:
     result = moderate_text(inspect_event.text)
+
+    if getattr(result, "detection_failed", False) is True:
+        return _handle_detection_failure(
+            context=context, cfg=cfg, inspect_event=inspect_event,
+            slack_client=slack_client, result=result, edited=False,
+        )
 
     if not result.is_violation or severity_rank(result.severity) < severity_rank(cfg.min_severity_to_alert):
         log_info(context, action="judge", result="not_violation")
@@ -197,6 +249,11 @@ def handle_edited_message(
     moderate_text: Callable[[str], ModerationResult],
 ) -> dict:
     result = moderate_text(inspect_event.text)
+    if getattr(result, "detection_failed", False) is True:
+        return _handle_detection_failure(
+            context=context, cfg=cfg, inspect_event=inspect_event,
+            slack_client=slack_client, result=result, edited=True,
+        )
     existing_page = notion.find_violation_by_message_ts(inspect_event.message_ts)
 
     decision = decide_edit_transition(
