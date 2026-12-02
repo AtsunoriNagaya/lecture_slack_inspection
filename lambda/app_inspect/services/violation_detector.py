@@ -14,6 +14,8 @@ from typing import Optional
 
 import requests
 
+from common.bedrock_chat import is_bedrock_model
+
 logger = logging.getLogger(__name__)
 
 DECISIONS_API_URL = "https://api.openai.com/v1/decisions"
@@ -124,7 +126,7 @@ class ViolationDetector:
         mode = mode_raw.strip().lower() if mode_raw else ""
         if not mode:
             mode = "auto"
-        elif mode not in ("auto", "llm_score", "decisions", "luna"):
+        elif mode not in ("auto", "llm_score", "decisions", "luna", "bedrock"):
             logger.warning("Unknown detection mode '%s', falling back to 'auto'", mode_raw)
             mode = "auto"
 
@@ -132,6 +134,8 @@ class ViolationDetector:
             judge_model_norm = (self.judge_model or "").strip().lower()
             if judge_model_norm.startswith("gpt-4o-mini"):
                 resolved_mode = "llm_score"
+            elif is_bedrock_model(judge_model_norm):
+                resolved_mode = "bedrock"
             else:
                 resolved_mode = "decisions"
             logger.info(
@@ -181,6 +185,11 @@ class ViolationDetector:
         elif self.detection_mode == "luna":
             result = self._judge_by_chat_pipeline(text, articles)
             method = "Luna"
+        elif self.detection_mode == "bedrock":
+            # Bedrock には Decisions API に当たる機能がないので、経路 B（通常の呼び出しで
+            # warn/safe と条文の候補を出す方式）を Bedrock のモデルで動かす
+            result = self._judge_by_chat_pipeline(text, articles)
+            method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
             method = "LLM"
@@ -325,7 +334,12 @@ class ViolationDetector:
         candidate_dicts = [article_by_id[cid] for cid in candidate_ids if cid in article_by_id]
         try:
             chosen = self._choose_article(text, candidate_dicts)
-            return chosen.get("article_id"), chosen.get("reason", "")
+            chosen_id = chosen.get("article_id")
+            if candidate_dicts and chosen_id not in {c["id"] for c in candidate_dicts}:
+                # 候補外の ID（strict な enum がない Bedrock で起こりうる）は候補の先頭に戻す
+                logger.warning("Article choice outside candidates: %r", chosen_id)
+                return candidate_dicts[0]["id"], chosen.get("reason", "") or fallback_reason
+            return chosen_id, chosen.get("reason", "")
         except Exception as e:
             logger.warning("Article choice failed: %s", e)
             fallback_id = candidate_dicts[0]["id"] if candidate_dicts else None
@@ -473,7 +487,11 @@ class ViolationDetector:
             content = (resp.choices[0].message.content or "").strip()
             r = json.loads(content) if content else {}
 
-            decision = r.get("decision")
+            # Bedrock には strict な json_schema がないので、decision を検証する。
+            # warn/safe 以外を「違反なし」と読むと見逃しになるため、判定の失敗として扱う
+            decision = str(r.get("decision", "")).strip().lower()
+            if decision not in ("warn", "safe"):
+                raise ValueError(f"invalid decision: {r.get('decision')!r}")
             is_warn = (decision == "warn")
             step1_reason = r.get("reason", "")
 

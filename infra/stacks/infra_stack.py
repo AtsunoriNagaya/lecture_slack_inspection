@@ -145,8 +145,8 @@ class InfraStack(Stack):
             "DetectionMode",
             type="String",
             default="auto",
-            allowed_values=["auto", "llm_score", "decisions", "luna"],
-            description="Violation detection mode (auto, llm_score, decisions, luna; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, otherwise decisions).",
+            allowed_values=["auto", "llm_score", "decisions", "luna", "bedrock"],
+            description="Violation detection mode (auto, llm_score, decisions, luna, bedrock; auto resolves to llm_score if OPENAI_MODEL is gpt-4o-mini, bedrock if OPENAI_MODEL is a Bedrock model ID such as us.amazon.nova-lite-v1:0, otherwise decisions).",
         )
 
         min_severity_to_alert = CfnParameter(
@@ -386,6 +386,21 @@ class InfraStack(Stack):
         lambda_b.add_to_role_policy(runtime_policy)
         lambda_d.add_to_role_policy(runtime_policy)
         lambda_e.add_to_role_policy(runtime_policy)
+
+        # 判定に Bedrock（Amazon Nova）を使う場合の呼び出し許可。投稿の検査（A）とバッチスキャン（E）だけに付ける。
+        # クロスリージョン推論（us.amazon.nova-*）は推論プロファイルと、振り分け先の各リージョンの基盤モデルの
+        # 両方に許可が要る。判定に使うテキストのモデル（Micro／Lite／Pro）と、us. の振り分け先のリージョンに絞る
+        nova_models = ["amazon.nova-micro-v1:0", "amazon.nova-lite-v1:0", "amazon.nova-pro-v1:0"]
+        us_regions = ["us-east-1", "us-east-2", "us-west-2"]
+        bedrock_policy = iam.PolicyStatement(
+            actions=["bedrock:InvokeModel"],
+            resources=[
+                *[f"arn:aws:bedrock:{r}::foundation-model/{m}" for r in us_regions for m in nova_models],
+                *[f"arn:aws:bedrock:{r}:{self.account}:inference-profile/us.{m}" for r in us_regions for m in nova_models],
+            ],
+        )
+        lambda_a.add_to_role_policy(bedrock_policy)
+        lambda_e.add_to_role_policy(bedrock_policy)
 
         oauth_policy = iam.PolicyStatement(
             actions=["ssm:GetParameter", "ssm:PutParameter"],
