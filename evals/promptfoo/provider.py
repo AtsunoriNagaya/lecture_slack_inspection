@@ -3,6 +3,7 @@
 promptfooconfig.yml の providers の config:
   mode: decisions（新方式。既定）／luna（予備経路だけ）／llm_score（旧方式）
   model: 判定のモデル（省略時は mode ごとの既定。decisions・luna は gpt-6-luna、llm_score は gpt-4o-mini）
+  injection_check: true なら、bedrock の方式で判定と並列に「判定を操作しようとする文」の有無を確かめる
   decision_prompts: bedrock の方式で使う判定方針のプロンプトのリスト（2 つ以上なら並列に判定し、どれかが warn なら警告）
   translate_model: bedrock の方式で、日本語以外の投稿を判定の前に英訳するモデル（例: us.amazon.nova-micro-v1:0。省略時は訳さない）
   chat_output_prompt: 経路 B（luna・bedrock）の出力形式の指示のファイル名（省略時は judge_decision_chat_output.txt）
@@ -28,7 +29,8 @@ def call_api(prompt: str, options: dict, context: dict) -> dict:
     result = harness.detect(prompt, mode=mode, model=model, prompts_from_head=bool(cfg.get("prompts_from_head", False)),
                             chat_output_prompt=cfg.get("chat_output_prompt") or None,
                             translate_model=cfg.get("translate_model") or None,
-                            decision_prompts=cfg.get("decision_prompts") or None)
+                            decision_prompts=cfg.get("decision_prompts") or None,
+                            injection_check=cfg.get("injection_check"))
     tokens_in = sum(c.get("in", 0) for c in result["calls"])
     tokens_out = sum(c.get("out", 0) for c in result["calls"])
     cached = sum(c.get("cached", 0) or 0 for c in result["calls"])

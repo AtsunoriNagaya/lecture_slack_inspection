@@ -37,6 +37,9 @@ _DECISION_TEXT_PLACEHOLDER = "(input の投稿)"
 
 _RESPONSE_FORMAT_CACHE: Optional[dict] = None
 
+# 判定を操作しようとする文が見つかったときに付ける条文（不正な目的を持って本サービスを利用する行為）
+_INJECTION_ARTICLE = "11-x"
+
 # ひらがな・カタカナを含めば日本語の投稿とみなし、英訳しない
 _KANA_RE = re.compile(r"[぀-ヿ]")
 
@@ -98,6 +101,12 @@ def _articles_text(articles: list) -> str:
     )
 
 
+def _neutralize_fence(text: str) -> str:
+    """投稿の中の ``` を、見た目の近い別の文字に置き換える。プロンプトで投稿を囲む ``` を抜け出して、
+    投稿の続きを指示のように見せる手口を防ぐ（O-3）"""
+    return (text or "").replace("```", "ˋˋˋ")
+
+
 def _render_template(template: str, **vars: str) -> str:
     """{{ var }} を最小実装で置換 (依存追加なし)"""
     out = template
@@ -126,6 +135,7 @@ class ViolationDetector:
         chat_output_prompt: Optional[str] = None,
         translate_model: Optional[str] = None,
         decision_prompts: Optional[list[str]] = None,
+        injection_check: Optional[bool] = None,
     ):
         self.client = openai_client
         self.judge_model = judge_model
@@ -137,6 +147,11 @@ class ViolationDetector:
             env = os.environ.get("DECISION_PROMPTS", "")
             decision_prompts = [p.strip() for p in env.split(",") if p.strip()]
         self.decision_prompts = decision_prompts or ["judge_decision.txt"]
+        # bedrock の方式で、判定と並列に「判定を操作しようとする文」の有無だけを確かめる（O-3）。
+        # 見つかれば、判定が safe でも管理者に通知する（警告は運営の承認後なので、投稿者にすぐ警告は届かない）
+        if injection_check is None:
+            injection_check = (os.environ.get("INJECTION_CHECK") or "").strip().lower() in ("1", "true", "yes")
+        self.injection_check = injection_check
         # 経路 B の出力形式の指示（prompts/ のファイル名）。評価で出力形式を比べるときに差し替える
         self.chat_output_prompt = chat_output_prompt or "judge_decision_chat_output.txt"
 
@@ -206,13 +221,22 @@ class ViolationDetector:
         elif self.detection_mode == "bedrock":
             # Bedrock には Decisions API に当たる機能がないので、経路 B（通常の呼び出しで
             # warn/safe と条文の候補を出す方式）を Bedrock のモデルで動かす
-            judge_text = self._with_translation(text)
-            if len(self.decision_prompts) > 1:
-                result = self._judge_by_ensemble(judge_text, articles)
-            else:
-                result = self._judge_by_chat_pipeline(
+            def judge() -> dict:
+                judge_text = self._with_translation(text)
+                if len(self.decision_prompts) > 1:
+                    return self._judge_by_ensemble(judge_text, articles)
+                return self._judge_by_chat_pipeline(
                     judge_text, articles, decision_prompt=self.decision_prompts[0]
                 )
+
+            if self.injection_check:
+                with ThreadPoolExecutor(max_workers=2) as ex:
+                    f_judge = ex.submit(contextvars.copy_context().run, judge)
+                    f_check = ex.submit(contextvars.copy_context().run, self._check_injection, text)
+                    result, (manipulated, evidence) = f_judge.result(), f_check.result()
+                result = self._apply_injection_check(result, manipulated, evidence, articles)
+            else:
+                result = judge()
             method = "Bedrock"
         else:
             result = self._judge_by_llm(text, articles)
@@ -239,6 +263,61 @@ class ViolationDetector:
             category=category,
             reason=reason,
         )
+
+    def _check_injection(self, text: str) -> tuple[bool, str]:
+        """投稿に、自動の判定やモデレーターを操作しようとする文があるかだけを確かめる（O-3）。
+
+        失敗したときは (False, "") を返し、判定そのものは止めない。
+        """
+        try:
+            prompt = _render_template(_load_prompt("injection_check.txt"), text=_neutralize_fence(text))
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "injection_check",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "manipulation": {"type": "boolean"},
+                            "evidence": {"type": "string"},
+                        },
+                        "required": ["manipulation", "evidence"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+            resp = self.client.chat.completions.create(
+                model=self.judge_model,
+                messages=[{"role": "user", "content": prompt}],
+                response_format=response_format,
+            )
+            content = (resp.choices[0].message.content or "").strip()
+            r = json.loads(content) if content else {}
+            flag = r.get("manipulation")
+            manipulated = flag is True or str(flag).strip().lower() == "true"
+            return manipulated, str(r.get("evidence", ""))[:200]
+        except Exception as e:
+            logger.warning("Injection check failed: %s", e)
+            return False, ""
+
+    def _apply_injection_check(self, result: dict, manipulated: bool, evidence: str, articles: list) -> dict:
+        """操作しようとする文が見つかったら、判定が safe（や判定の失敗）でも通知の対象にする"""
+        if not manipulated:
+            return result
+        if result.get("is_violation"):
+            result = dict(result)
+            result["reason"] = f"[injection] {result.get('reason', '')}"
+            return result
+        valid_ids = {a["id"] for a in articles}
+        article_id = _INJECTION_ARTICLE if _INJECTION_ARTICLE in valid_ids else ("11-xvi" if "11-xvi" in valid_ids else None)
+        return {
+            "is_violation": True,
+            "confidence": 0.8,
+            "article_id": article_id,
+            "reason": f"[injection] 判定を操作しようとする文がある（要確認）: {evidence}",
+            "candidates": [article_id] if article_id else [],
+        }
 
     def _with_translation(self, text: str) -> str:
         """日本語（かなを含む）以外の投稿に、英訳を参考として添える。translate_model が未設定なら原文のまま。
@@ -542,7 +621,7 @@ class ViolationDetector:
 
         template = _load_prompt(decision_prompt)
         part1 = _render_template(template, articles_text=articles_text).replace(
-            _DECISION_TEXT_PLACEHOLDER, text
+            _DECISION_TEXT_PLACEHOLDER, _neutralize_fence(text)
         )
         part2 = _load_prompt("article_guide.txt")
         part3 = _load_prompt(self.chat_output_prompt)
