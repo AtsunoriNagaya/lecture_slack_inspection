@@ -170,6 +170,7 @@ npx promptfoo eval -c promptfooconfig.bedrock.yml --repeat 3 --no-cache -o outpu
 - 基準は、自作データでの変更前の方針の値（取りこぼし 4・再現率 0.857）。見逃しを変更前より増やさないことを条件にしている（`thresholds.json` の `_note`）
 - `bedrock-eval` を有効にするには、GitHub の OIDC を信頼する IAM ロール（Nova の `bedrock:InvokeModel` だけを許可）を作り、その ARN をリポジトリの変数 `AWS_EVAL_ROLE_ARN` に設定する。長期のアクセスキーは使わない
 - 手元で基準と比べる: `python check_thresholds.py output/results.json`
+- 条文の正解率と、言語の間で条文がそろった場面（O-2）: `python article_consistency.py output/results.json`
 
 ---
 
